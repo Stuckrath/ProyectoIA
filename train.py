@@ -55,6 +55,14 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
 
     raise ValueError(f"Algoritmo '{cfg.algo}' no soportado. Usa 'ppo' o 'sac'.")
 
+def obtener_prefijo_video(videos_dir: str, prefijo_base: str) -> str:
+    """Devuelve un prefijo con índice incremental (_1, _2, ...) para no sobrescribir videos."""
+    existentes = os.listdir(videos_dir) if os.path.exists(videos_dir) else []
+    indice = 1
+    while any(nombre.startswith(f"{prefijo_base}_{indice}-") for nombre in existentes):
+        indice += 1
+    return f"{prefijo_base}_{indice}"
+
 def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     cfg.paths.crear_directorios()
     env_slug = cfg.env.env_id.lower().split("-")[0]  # "walker2d" o "humanoid"
@@ -116,10 +124,11 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     eval_env = gym.make(cfg.env.env_id, render_mode=render_mode, **eval_kwargs)
     eval_env = aplicar_reward_wrapper(eval_env, modo=cfg.modo_recompensa)
     if cfg.record_video:
+        prefijo_video =obtener_prefijo_video(cfg.paths.videos_dir, prefijo)
         eval_env = RecordVideo(
             eval_env,
             video_folder=cfg.paths.videos_dir,
-            name_prefix=prefijo,
+            name_prefix=prefijo_video,
             episode_trigger=lambda ep: ep < cfg.eval_episodes,
             fps=cfg.video_fps,
         )

@@ -47,6 +47,21 @@ REWARD_REGISTRY: dict[str, tuple[type[gym.Wrapper], dict] | None] = {
                 )
             },
         ),
+        
+    "custom_v4": (
+                BipedRewardWrapper,
+                {
+                    "config": RewardConfig(
+                        w_vel=2,
+                        v_max=2,
+                        w_theta=2.1,
+                        w_z=3.0,
+                        w_ctrl= 0.015,
+                        w_smooth = 0.015,
+                        w_double_air = 1.2
+                    )
+                },
+            ),
 }
 
 def aplicar_reward_wrapper(env: gym.Env, modo: str) -> gym.Env:

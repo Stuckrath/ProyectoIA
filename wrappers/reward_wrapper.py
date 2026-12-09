@@ -31,6 +31,12 @@ class RewardConfig:
     foot_right_geom: str = "foot_geom"
     foot_left_geom: str = "foot_left_geom"
 
+    # --- Alternancia de pies
+    w_air_limit: float = 0.03      # Evita mantener una pierna colgada indefinidamente
+    max_air_steps: int = 75        # ~0.60 s por zancada antes de penalizar (no afecta trote normal)
+    w_alt_step: float = 0.25       # Bono cada vez que aterriza el pie opuesto al anterior
+    min_swing_steps: int = 15
+
 class BipedRewardWrapper(gym.Wrapper):
     """
     Wrapper personalizado que intercepta cada paso (step) del entorno MuJoCo,
@@ -51,6 +57,12 @@ class BipedRewardWrapper(gym.Wrapper):
         self.id_pie_der = self.unwrapped.model.geom(self.cfg.foot_right_geom).id
         self.id_pie_izq = self.unwrapped.model.geom(self.cfg.foot_left_geom).id
 
+        self.air_steps_der = 0
+        self.air_steps_izq = 0
+        self.prev_contacto_der = False
+        self.prev_contacto_izq = False
+        self.ultimo_pie_apoyo: str | None = None
+
     def reset(self, **kwargs):
         """
         Se ejecuta al iniciar cada episodio. Limpia la memoria de la acción previa
@@ -58,6 +70,11 @@ class BipedRewardWrapper(gym.Wrapper):
         """
         obs, info = self.env.reset(**kwargs)
         self.prev_action = None
+        self.air_steps_der = 0
+        self.air_steps_izq = 0
+        self.prev_contacto_der = False
+        self.prev_contacto_izq = False
+        self.ultimo_pie_apoyo = None
         return obs, info
 
     def step(self, action: np.ndarray):
@@ -117,18 +134,48 @@ class BipedRewardWrapper(gym.Wrapper):
 
         p_double_air = self.cfg.w_double_air if (not contacto_der and not contacto_izq) else 0.0
 
+        # g) Recompensa por alternar pies
+        swing_valido_der = self.air_steps_der >= self.cfg.min_swing_steps
+        swing_valido_izq = self.air_steps_izq >= self.cfg.min_swing_steps
+
+        self.air_steps_der = 0 if contacto_der else self.air_steps_der + 1
+        self.air_steps_izq = 0 if contacto_izq else self.air_steps_izq + 1
+
+        exceso_der = max(0, self.air_steps_der - self.cfg.max_air_steps)
+        exceso_izq = max(0, self.air_steps_izq - self.cfg.max_air_steps)
+        p_air_limit = self.cfg.w_air_limit * (exceso_der + exceso_izq)
+
+        nuevo_der = contacto_der and not self.prev_contacto_der
+        nuevo_izq = contacto_izq and not self.prev_contacto_izq
+
+        if nuevo_der and not nuevo_izq:
+            r_alt_step = self.cfg.w_alt_step if (swing_valido_der and self.ultimo_pie_apoyo == "izq") else 0.0
+            if swing_valido_der:
+                self.ultimo_pie_apoyo = "der"
+        elif nuevo_izq and not nuevo_der:
+            r_alt_step = self.cfg.w_alt_step if (swing_valido_izq and self.ultimo_pie_apoyo == "der") else 0.0
+            if swing_valido_izq:
+                self.ultimo_pie_apoyo = "izq"
+        else:
+            r_alt_step = 0.0
+
+        self.prev_contacto_der = contacto_der
+        self.prev_contacto_izq = contacto_izq
+
         # 4. Recompensa total final
-        custom_reward = r_vel + r_alive - p_angle - p_height - p_ctrl - p_smooth - p_double_air
+        custom_reward = r_vel + r_alive + r_alt_step - p_angle - p_height - p_ctrl - p_smooth - p_double_air - p_air_limit
 
         # 5. Guardar el desglose en `info` para diagnóstico y análisis posterior
         info["reward_terms"] = {
             "r_vel": r_vel,
             "r_alive": r_alive,
+            "r_alt_step": r_alt_step,
             "p_angle": -p_angle,
             "p_height": -p_height,
             "p_ctrl": -p_ctrl,
             "p_smooth": -p_smooth,
             "p_double_air": -p_double_air,
+            "p_air_limit": -p_air_limit,
             "vx_raw": vx,
         }
 
