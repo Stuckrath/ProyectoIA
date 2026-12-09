@@ -31,11 +31,40 @@ Proyecto de Aprendizaje por Refuerzo continuo utilizando **Gymnasium**, **MuJoCo
 
 ## 2. Ejecución del Modelo
 
-**Entrenar el agente con PPO y grabar videos de evaluación:**
-   ```bash
-   python train_ppo.py
-   ```
-   Para cambiar la función de recompensa utilizada en el entrenamiento, edita la variable `MODO_ACTIVO` al final de `train_ppo.py` de acuerdo a las definidas en el REWARD_REGISTRY al inicio del archivo (como `"default"` o `"custom_base"`)
+El entrenamiento y la evaluación se ejecutan desde un único punto de entrada (`train.py`) configurable mediante argumentos de consola:
+
+* **Ejecución por defecto (PPO + recompensa `custom_v3` + `seed=42`):**
+  ```bash
+  python train.py
+  ```
+
+* **Comparar algoritmos bajo las mismas condiciones (PPO vs. SAC):**
+  ```bash
+  python train.py --algo ppo --seed 100
+  python train.py --algo sac --seed 100
+  ```
+
+* **Comparar contra la recompensa original de Gymnasium:**
+  ```bash
+  python train.py --algo ppo --modo default --seed 42
+  ```
+
+* **Escalar a `Humanoid-v5`:**
+  ```bash
+  python train.py --algo sac --env Humanoid-v5 --modo custom_v3 --timesteps 3000000
+  ```
+
+### Argumentos disponibles (`python train.py --help`)
+
+| Argumento | Descripción | Valor por defecto |
+| :--- | :--- | :--- |
+| `--algo` | Algoritmo de RL (`ppo` o `sac`). | `ppo` |
+| `--modo` | Función de recompensa definida en `wrappers/reward_registry.py` (`default`, `custom_base`, `custom_v2`, `custom_v3`). | `custom_v3` |
+| `--seed` | Semilla aleatoria para los entornos y la red neuronal. | `42` |
+| `--timesteps` | Número total de pasos de simulación para entrenar. | `1500000` |
+| `--n-envs` | Cantidad de entornos paralelos en `SubprocVecEnv`. | `8` |
+| `--env` | Entorno de Gymnasium (`Walker2d-v5` o `Humanoid-v5`). | `Walker2d-v5` |
+| `--no-video` | Desactiva la grabación de video `.mp4` al terminar (útil en barridos de varias semillas). | `False` |
 
 ## 3. Visualización de Resultados
 
