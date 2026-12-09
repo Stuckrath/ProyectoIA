@@ -26,6 +26,10 @@ class RewardConfig:
     w_ctrl: float = 0.05     # Penalización por consumo energético (suma de torques^2)
     w_smooth: float = 0.05   # Penalización por cambios bruscos entre acciones consecutivas
 
+    # --- Control de contacto (evita el salto a pies juntos) ---
+    w_double_air: float = 0.4
+    foot_right_geom: str = "foot_geom"
+    foot_left_geom: str = "foot_left_geom"
 
 class BipedRewardWrapper(gym.Wrapper):
     """
@@ -43,6 +47,9 @@ class BipedRewardWrapper(gym.Wrapper):
         self.cfg = config if config is not None else RewardConfig()
         # Guarda la acción del paso anterior (t - 1) para calcular suavidad
         self.prev_action: np.ndarray | None = None
+
+        self.id_pie_der = self.unwrapped.model.geom(self.cfg.foot_right_geom).id
+        self.id_pie_izq = self.unwrapped.model.geom(self.cfg.foot_left_geom).id
 
     def reset(self, **kwargs):
         """
@@ -70,8 +77,12 @@ class BipedRewardWrapper(gym.Wrapper):
         torso_z = float(self.unwrapped.data.qpos[1])
         torso_angle = float(self.unwrapped.data.qpos[2])
 
+        # Altura relativa al suelo (0.0 en plano; interpolada cuando uses DynamicTerrainWrapper)
+        ground_z = float(info.get("ground_z", 0.0))
+        torso_z_rel = torso_z - ground_z
+
         # 3. Calcular cada componente de la recompensa por separado
-        
+
         # a) Recompensa de avance (acotada en v_max para evitar carreras inestables)
         vx_efectiva = np.clip(vx, -self.cfg.v_max, self.cfg.v_max)
         r_vel = self.cfg.w_vel * vx_efectiva
@@ -81,7 +92,7 @@ class BipedRewardWrapper(gym.Wrapper):
 
         # c) Penalizaciones posturales (cuadráticas para castigar desviaciones grandes)
         p_angle = self.cfg.w_theta * (torso_angle ** 2)
-        p_height = self.cfg.w_z * ((torso_z - self.cfg.z_ref) ** 2)
+        p_height = self.cfg.w_z * ((torso_z_rel - self.cfg.z_ref) ** 2)
 
         # d) Costo energético: suma de los cuadrados de los torques aplicados
         p_ctrl = self.cfg.w_ctrl * float(np.sum(np.square(action)))
@@ -95,8 +106,19 @@ class BipedRewardWrapper(gym.Wrapper):
         # Actualizar memoria de acción para el siguiente paso
         self.prev_action = np.array(action, copy=True)
 
+        # f) Penalización por tener ambos pies en el aire al mismo tiempo
+        if self.unwrapped.data.ncon > 0:
+            geoms_contacto = set(self.unwrapped.data.contact.geom1) | set(self.unwrapped.data.contact.geom2)
+            contacto_der = self.id_pie_der in geoms_contacto
+            contacto_izq = self.id_pie_izq in geoms_contacto
+        else:
+            contacto_der = False
+            contacto_izq = False
+
+        p_double_air = self.cfg.w_double_air if (not contacto_der and not contacto_izq) else 0.0
+
         # 4. Recompensa total final
-        custom_reward = r_vel + r_alive - p_angle - p_height - p_ctrl - p_smooth
+        custom_reward = r_vel + r_alive - p_angle - p_height - p_ctrl - p_smooth - p_double_air
 
         # 5. Guardar el desglose en `info` para diagnóstico y análisis posterior
         info["reward_terms"] = {
@@ -106,6 +128,7 @@ class BipedRewardWrapper(gym.Wrapper):
             "p_height": -p_height,
             "p_ctrl": -p_ctrl,
             "p_smooth": -p_smooth,
+            "p_double_air": -p_double_air,
             "vx_raw": vx,
         }
 

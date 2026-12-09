@@ -8,9 +8,11 @@ import gymnasium as gym
 from gymnasium.wrappers import RecordVideo
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
+import numpy as np
+from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3 import PPO #Implementación de PPO
 
-from reward_wrapper import BipedRewardWrapper, RewardConfig
+from wrappers.reward_wrapper import BipedRewardWrapper, RewardConfig
 
 REWARD_REGISTRY = {
     # Opción 1: Recompensa original de Walker2d-v5 / Humanoid-v5
@@ -32,19 +34,31 @@ REWARD_REGISTRY = {
         },
     ),
 
-    # Opción 3: Variante del mismo wrapper priorizando mayor velocidad
     "custom_v2": (
         BipedRewardWrapper,
         {
             "config": RewardConfig(
                 w_vel=2,
                 v_max=2,
-                w_alive=1.0,
                 w_theta=2.1,
                 w_z=1.0,
             )
         },
     ),
+
+    "custom_v3": (
+            BipedRewardWrapper,
+            {
+                "config": RewardConfig(
+                    w_vel=2,
+                    v_max=2,
+                    w_theta=2.1,
+                    w_z=3.0,
+                    w_ctrl= 0.015,
+                    w_smooth = 0.015
+                )
+            },
+        ),
 }
 
 def aplicar_reward_wrapper(env: gym.Env, modo: str) -> gym.Env:
@@ -64,6 +78,16 @@ def aplicar_reward_wrapper(env: gym.Env, modo: str) -> gym.Env:
     wrapper_cls, kwargs = entrada
     return wrapper_cls(env, **kwargs)
 
+class RewardTermsCallback(BaseCallback):
+    def _on_step(self) -> bool:
+        infos = self.locals.get("infos", [])
+        if infos and "reward_terms" in infos[0]:
+            keys = infos[0]["reward_terms"].keys()
+            for k in keys:
+                valores = [info["reward_terms"][k] for info in infos if "reward_terms" in info]
+                if valores:
+                    self.logger.record_mean(f"reward_terms/{k}", float(np.mean(valores)))
+        return True
 
 def entrenar_y_grabar(modo_recompensa: str = "custom_base", total_timesteps: int = 1_500_000):
     print(f"=== Iniciando experimento con recompensa: [{modo_recompensa}] ===")
@@ -75,9 +99,6 @@ def entrenar_y_grabar(modo_recompensa: str = "custom_base", total_timesteps: int
     os.makedirs(MODELS_DIR, exist_ok=True)
     os.makedirs(VIDEOS_DIR, exist_ok=True)
     os.makedirs(LOGS_DIR, exist_ok=True)
-
-    cfg = RewardConfig(v_max=2.0,w_theta=3.0)
-
 
     # ===> CREACIÓN Y VECTORIZACIÓN DEL ENTORNO DE ENTRENAMIENTO
 
@@ -111,7 +132,7 @@ def entrenar_y_grabar(modo_recompensa: str = "custom_base", total_timesteps: int
 
     # ===> Entrenamiento del modelo (PPO)
     
-    model.learn(total_timesteps=total_timesteps, tb_log_name=f"ppo_{modo_recompensa}")
+    model.learn(total_timesteps=total_timesteps, tb_log_name=f"ppo_{modo_recompensa}", callback=RewardTermsCallback())
     ruta_modelo = os.path.join(MODELS_DIR, f"ppo_walker2d_{modo_recompensa}")
     ruta_vecnorm = os.path.join(MODELS_DIR, f"ppo_walker2d_{modo_recompensa}_vecnorm.pkl")
     model.save(ruta_modelo)
@@ -185,5 +206,5 @@ def entrenar_y_grabar(modo_recompensa: str = "custom_base", total_timesteps: int
 # ===> Punto de entrada del Script
 # Para asegurar que la función solo se ejecute en el proceso principal y no en procesos hijo.
 if __name__ == "__main__":
-    MODO_ACTIVO = "custom_v2"
+    MODO_ACTIVO = "custom_v3"
     entrenar_y_grabar(modo_recompensa=MODO_ACTIVO, total_timesteps=1_500_000)
