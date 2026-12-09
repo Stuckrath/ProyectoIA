@@ -1,0 +1,112 @@
+# ==============================================================================
+# reward_wrapper.py
+# Módulo independiente con la función de recompensa personalizada para agentes
+# bípedos en Gymnasium + MuJoCo (diseñado en Walker2d-v5, escalable a Humanoid-v5).
+# ==============================================================================
+
+from dataclasses import dataclass
+import gymnasium as gym
+import numpy as np
+
+
+@dataclass
+class RewardConfig:
+    """Contenedor de hiperparámetros de la función de recompensa."""
+    # --- Objetivo principal: avance ---
+    w_vel: float = 1.5       # Peso de la velocidad horizontal hacia adelante (v_x)
+    v_max: float = 3.0       # Tope de velocidad premiada (m/s) (~4.5 cuadros/s)
+
+    # --- Estabilidad postural (elimina el salto en 45°) ---
+    w_alive: float = 1.0     # Bono base por cada paso que el agente sigue de pie
+    w_theta: float = 2.0     # Penalización por inclinar el torso lejos de 0 rad
+    w_z: float = 2.0         # Penalización por alejarse de la altura ideal del torso
+    z_ref: float = 1.25      # Altura erguida de referencia en Walker2d-v5 (en metros)
+
+    # --- Eficiencia y suavidad motora (prepara para empujones externos) ---
+    w_ctrl: float = 0.05     # Penalización por consumo energético (suma de torques^2)
+    w_smooth: float = 0.05   # Penalización por cambios bruscos entre acciones consecutivas
+
+
+class BipedRewardWrapper(gym.Wrapper):
+    """
+    Wrapper personalizado que intercepta cada paso (step) del entorno MuJoCo,
+    lee el estado físico interno del robot y reemplaza la recompensa por defecto.
+
+    Nota técnica: Heredamos de gym.Wrapper en lugar de gym.RewardWrapper porque
+    RewardWrapper.reward(r) solo recibe el número de la recompensa original, mientras
+    que nosotros necesitamos acceder al vector `action` y reiniciar `prev_action` en reset().
+    """
+
+    def __init__(self, env: gym.Env, config: RewardConfig | None = None):
+        super().__init__(env)
+        # Si no se pasa una configuración explícita, usa los valores por defecto
+        self.cfg = config if config is not None else RewardConfig()
+        # Guarda la acción del paso anterior (t - 1) para calcular suavidad
+        self.prev_action: np.ndarray | None = None
+
+    def reset(self, **kwargs):
+        """
+        Se ejecuta al iniciar cada episodio. Limpia la memoria de la acción previa
+        para no penalizar al agente en el primer paso (t = 0).
+        """
+        obs, info = self.env.reset(**kwargs)
+        self.prev_action = None
+        return obs, info
+
+    def step(self, action: np.ndarray):
+        """
+        Ejecuta un paso físico en MuJoCo y calcula nuestra recompensa modular.
+        """
+        # 1. Avanzar un paso en el simulador original
+        obs, _original_reward, terminated, truncated, info = self.env.step(action)
+
+        # 2. Leer magnitudes físicas directamente desde MuJoCo y el diccionario info
+        vx = float(info.get("x_velocity", self.unwrapped.data.qvel[0]))
+
+        # En Walker2d-v5, qpos almacena las posiciones generalizadas:
+        # - qpos[0]: posición horizontal X del torso
+        # - qpos[1]: altura vertical Z del torso (erguido ≈ 1.25 m)
+        # - qpos[2]: ángulo de inclinación del torso en radianes (0.0 = totalmente vertical)
+        torso_z = float(self.unwrapped.data.qpos[1])
+        torso_angle = float(self.unwrapped.data.qpos[2])
+
+        # 3. Calcular cada componente de la recompensa por separado
+        
+        # a) Recompensa de avance (acotada en v_max para evitar carreras inestables)
+        vx_efectiva = np.clip(vx, -self.cfg.v_max, self.cfg.v_max)
+        r_vel = self.cfg.w_vel * vx_efectiva
+
+        # b) Bono de supervivencia (0.0 si el agente cayó en este paso)
+        r_alive = self.cfg.w_alive if not terminated else 0.0
+
+        # c) Penalizaciones posturales (cuadráticas para castigar desviaciones grandes)
+        p_angle = self.cfg.w_theta * (torso_angle ** 2)
+        p_height = self.cfg.w_z * ((torso_z - self.cfg.z_ref) ** 2)
+
+        # d) Costo energético: suma de los cuadrados de los torques aplicados
+        p_ctrl = self.cfg.w_ctrl * float(np.sum(np.square(action)))
+
+        # e) Suavidad de acción: diferencia cuadrática frente al torque del paso previo
+        if self.prev_action is None:
+            p_smooth = 0.0
+        else:
+            p_smooth = self.cfg.w_smooth * float(np.sum(np.square(action - self.prev_action)))
+
+        # Actualizar memoria de acción para el siguiente paso
+        self.prev_action = np.array(action, copy=True)
+
+        # 4. Recompensa total final
+        custom_reward = r_vel + r_alive - p_angle - p_height - p_ctrl - p_smooth
+
+        # 5. Guardar el desglose en `info` para diagnóstico y análisis posterior
+        info["reward_terms"] = {
+            "r_vel": r_vel,
+            "r_alive": r_alive,
+            "p_angle": -p_angle,
+            "p_height": -p_height,
+            "p_ctrl": -p_ctrl,
+            "p_smooth": -p_smooth,
+            "vx_raw": vx,
+        }
+
+        return obs, custom_reward, terminated, truncated, info

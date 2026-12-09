@@ -1,0 +1,20 @@
+# Entornos virtuales y caché de Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+# Carpeta con todos los resultados de ejecución
+outputs/
+# Respaldo just in case
+*.zip
+*.pkl
+*.mp4
+tb_*/
+videos_*/
+# Archivos XML de terreno generados dinámicamente
+*_relieve.xml
+# Configuración local
+.vscode/
+.DS_Store
+Thumbs.db
