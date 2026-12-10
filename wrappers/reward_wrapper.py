@@ -36,6 +36,7 @@ class RewardConfig:
     max_air_steps: int = 75        # ~0.60 s por zancada antes de penalizar (no afecta trote normal)
     w_alt_step: float = 0.25       # Bono cada vez que aterriza el pie opuesto al anterior
     min_swing_steps: int = 15
+    min_foot_lead: float = -0.05
 
 class BipedRewardWrapper(gym.Wrapper):
     """
@@ -53,7 +54,7 @@ class BipedRewardWrapper(gym.Wrapper):
         self.cfg = config if config is not None else RewardConfig()
         # Guarda la acción del paso anterior (t - 1) para calcular suavidad
         self.prev_action: np.ndarray | None = None
-
+        self.id_torso = self.unwrapped.model.body("torso").id
         self.id_pie_der = self.unwrapped.model.geom(self.cfg.foot_right_geom).id
         self.id_pie_izq = self.unwrapped.model.geom(self.cfg.foot_left_geom).id
 
@@ -145,16 +146,25 @@ class BipedRewardWrapper(gym.Wrapper):
         exceso_izq = max(0, self.air_steps_izq - self.cfg.max_air_steps)
         p_air_limit = self.cfg.w_air_limit * (exceso_der + exceso_izq)
 
+        torso_x = float(self.unwrapped.data.xpos[self.id_torso][0])
+        pie_der_x = float(self.unwrapped.data.geom_xpos[self.id_pie_der][0])
+        pie_izq_x = float(self.unwrapped.data.geom_xpos[self.id_pie_izq][0])
+
+        paso_adelante_der = (pie_der_x - torso_x) >= self.cfg.min_foot_lead
+        paso_adelante_izq = (pie_izq_x - torso_x) >= self.cfg.min_foot_lead
+
         nuevo_der = contacto_der and not self.prev_contacto_der
         nuevo_izq = contacto_izq and not self.prev_contacto_izq
 
         if nuevo_der and not nuevo_izq:
-            r_alt_step = self.cfg.w_alt_step if (swing_valido_der and self.ultimo_pie_apoyo == "izq") else 0.0
-            if swing_valido_der:
+            valido = swing_valido_der and paso_adelante_der
+            r_alt_step = self.cfg.w_alt_step if (valido and self.ultimo_pie_apoyo == "izq") else 0.0
+            if valido:
                 self.ultimo_pie_apoyo = "der"
         elif nuevo_izq and not nuevo_der:
-            r_alt_step = self.cfg.w_alt_step if (swing_valido_izq and self.ultimo_pie_apoyo == "der") else 0.0
-            if swing_valido_izq:
+            valido = swing_valido_izq and paso_adelante_izq
+            r_alt_step = self.cfg.w_alt_step if (valido and self.ultimo_pie_apoyo == "der") else 0.0
+            if valido:
                 self.ultimo_pie_apoyo = "izq"
         else:
             r_alt_step = 0.0
