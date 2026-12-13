@@ -1,9 +1,12 @@
 import os
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
+from config import ExperimentConfig
+
+CFG = ExperimentConfig.from_cli()
+os.environ["OMP_NUM_THREADS"] = str(CFG.algo_config.num_threads)
+os.environ["MKL_NUM_THREADS"] = str(CFG.algo_config.num_threads)
 
 import torch
-torch.set_num_threads(1)
+torch.set_num_threads(CFG.algo_config.num_threads)
 import gymnasium as gym
 from gymnasium.wrappers import RecordVideo
 from stable_baselines3.common.env_util import make_vec_env
@@ -14,8 +17,8 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3 import PPO, SAC
 
 from callbacks.rl_callbacks import RewardTermsCallback
-from config import ExperimentConfig
 from wrappers.reward_registry import aplicar_reward_wrapper
+
 
 def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
     """Instancia el algoritmo seleccionado en `cfg.algo` sobre el entorno vectorizado."""
@@ -30,6 +33,7 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             gamma=cfg.ppo.gamma,
             gae_lambda=cfg.ppo.gae_lambda,
             clip_range=cfg.ppo.clip_range,
+            device=cfg.ppo.device,
             verbose=1,
             tensorboard_log=cfg.paths.logs_dir,
             seed=cfg.seed,
@@ -48,12 +52,14 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             train_freq=cfg.sac.train_freq,
             gradient_steps=cfg.sac.gradient_steps,
             ent_coef=cfg.sac.ent_coef,
+            device=cfg.sac.device,
             verbose=1,
             tensorboard_log=cfg.paths.logs_dir,
             seed=cfg.seed,
         )
 
     raise ValueError(f"Algoritmo '{cfg.algo}' no soportado. Usa 'ppo' o 'sac'.")
+
 
 def obtener_prefijo_video(videos_dir: str, prefijo_base: str) -> str:
     """Devuelve un prefijo con índice incremental (_1, _2, ...) para no sobrescribir videos."""
@@ -63,33 +69,37 @@ def obtener_prefijo_video(videos_dir: str, prefijo_base: str) -> str:
         indice += 1
     return f"{prefijo_base}_{indice}"
 
+
 def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     cfg.paths.crear_directorios()
+    activo = cfg.algo_config
+    vec_cls = SubprocVecEnv if activo.use_subproc else DummyVecEnv
+
     env_slug = cfg.env.env_id.lower().split("-")[0]  # "walker2d" o "humanoid"
     etiqueta = f"{cfg.modo_recompensa}_s{cfg.seed}"
     prefijo = f"{cfg.algo}_{env_slug}_{etiqueta}"
 
     print(
         f"=== [{cfg.algo.upper()}] {prefijo} | Entorno: {cfg.env.env_id} | "
-        f"Pasos: {cfg.total_timesteps:,} | Envs: {cfg.env.n_envs} ==="
+        f"Pasos: {cfg.total_timesteps:,} | Envs: {cfg.env.n_envs} ({vec_cls.__name__}) ==="
     )
 
 
     # ===> Creación y vectorización del entorno de entrenamiento
 
     # make_vec_env crea simulaciones independientes de Walker2d-v5 en paralelo para evitar experiencias correlacionadas entre si:
-    # - vec_env_cls : Ejecuta cada entorno como un subproceso independiente, apropiado para "entornos pesados".
+    # - vec_env_cls : Ejecuta cada entorno como un subproceso independiente (PPO) o en hilo principal (SAC).
     # - Se usa wrapper_kwargs para facilitar hacer cambios a la configuración (solo se cambia el valor de un argumento en cfg)
     vec_env = make_vec_env(
         cfg.env.env_id,
         n_envs=cfg.env.n_envs,
         seed=cfg.seed,
-        vec_env_cls=SubprocVecEnv,
+        vec_env_cls=vec_cls,
         wrapper_class=aplicar_reward_wrapper,
         wrapper_kwargs={"modo": cfg.modo_recompensa},
     )
 
-    # VecNormalize envuelve los 4 entornos para estandarizar los números:
+    # VecNormalize envuelve los entornos para estandarizar los números:
     # - norm_obs=True: escala las 17 observaciones con media 0 y varianza 1.
     # - norm_reward=True: escala las recompensas para estabilizar los gradientes.
     # - clip_obs=10.0: recorta valores extremos atípicos para evitar picos numéricos.
@@ -124,7 +134,7 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     eval_env = gym.make(cfg.env.env_id, render_mode=render_mode, **eval_kwargs)
     eval_env = aplicar_reward_wrapper(eval_env, modo=cfg.modo_recompensa)
     if cfg.record_video:
-        prefijo_video =obtener_prefijo_video(cfg.paths.videos_dir, prefijo)
+        prefijo_video = obtener_prefijo_video(cfg.paths.videos_dir, prefijo)
         eval_env = RecordVideo(
             eval_env,
             video_folder=cfg.paths.videos_dir,
@@ -166,4 +176,4 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
 
 
 if __name__ == "__main__":
-    entrenar_y_grabar(ExperimentConfig.from_cli())
+    entrenar_y_grabar(CFG)
