@@ -18,10 +18,21 @@ class PathsConfig:
 class EnvConfig:
     env_id: str = "Walker2d-v5"
     n_envs: int = 8
+    frame_stack: int = 4       # Apila 4 cuadros (17 -> 68 dims) para inferir pendiente y fuerzas
     norm_obs: bool = True
     norm_reward: bool = True
     clip_obs: float = 10.0
 
+@dataclass
+class CurriculumConfig:
+    window_size: int = 25      # Episodios mínimos evaluados en el nivel actual antes de ascender
+    reward_thresholds: tuple[float, ...] = (2600.0, 2800.0, 3000.0)
+    # Escalera de rampas (Niveles 0, 1, 2, 3)
+    slope_levels: tuple[float, ...] = (0.0, 4.0, 8.0, 12.0)
+    flat_probs: tuple[float, ...] = (1.0, 0.30, 0.25, 0.20)
+    # Escalera de perturbaciones externas en Newtons (Niveles 0, 1, 2, 3)
+    push_min_levels: tuple[float, ...] = (0.0, 15.0, 30.0, 45.0)
+    push_max_levels: tuple[float, ...] = (0.0, 30.0, 45.0, 65.0)
 
 @dataclass
 class PPOConfig:
@@ -36,7 +47,7 @@ class PPOConfig:
     n_envs: int = 8
     use_subproc: bool = True
     num_threads: int = 1
-    default_timesteps: int = 1_500_000
+    default_timesteps: int = 2_100_000
     device: str = "cpu"
 
 
@@ -55,7 +66,7 @@ class SACConfig:
     n_envs: int = 4              # DummyVecEnv con 4 entornos evita la latencia IPC de SubprocVecEnv
     use_subproc: bool = False
     num_threads: int = 4
-    default_timesteps: int = 400_000
+    default_timesteps: int = 600_000
     device: str = "auto"
 
 
@@ -63,6 +74,8 @@ class SACConfig:
 class ExperimentConfig:
     algo: str = "ppo"
     modo_recompensa: str = "custom_v3"
+    task: str = "flat"        # "ramps", "forces" o "flat"
+    pretrained: str | None = None
     total_timesteps: int = 1_500_000
     seed: int = 42
     eval_episodes: int = 2
@@ -70,6 +83,7 @@ class ExperimentConfig:
     video_fps: int = 60
     paths: PathsConfig = field(default_factory=PathsConfig)
     env: EnvConfig = field(default_factory=EnvConfig)
+    curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
     ppo: PPOConfig = field(default_factory=PPOConfig)
     sac: SACConfig = field(default_factory=SACConfig)
 
@@ -129,10 +143,25 @@ class ExperimentConfig:
             action="store_true",
             help="Desactiva la grabación de video .mp4 al finalizar.",
         )
+        parser.add_argument(
+            "--task",
+            type=str,
+            default=cfg.task,
+            choices=["ramps", "forces", "flat"],
+            help="Currículo a entrenar: 'ramps', 'forces' o 'flat' (default: flat)",
+        )
+        parser.add_argument(
+            "--pretrained",
+            type=str,
+            default=None,
+            help="Ruta base (sin .zip) de un modelo previo para transferencia cruzada.",
+        )
 
         args = parser.parse_args()
         cfg.algo = args.algo.lower()
         cfg.modo_recompensa = args.modo
+        cfg.task = args.task.lower()
+        cfg.pretrained = args.pretrained
         cfg.seed = args.seed
         cfg.env.env_id = args.env
         cfg.record_video = not args.no_video

@@ -8,20 +8,65 @@ os.environ["MKL_NUM_THREADS"] = str(CFG.algo_config.num_threads)
 import torch
 torch.set_num_threads(CFG.algo_config.num_threads)
 import gymnasium as gym
-from gymnasium.wrappers import RecordVideo
+from gymnasium.wrappers import FlattenObservation, FrameStackObservation, RecordVideo
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 from stable_baselines3.common.base_class import BaseAlgorithm
-import numpy as np
-from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3 import PPO, SAC
+from stable_baselines3.common.callbacks import CallbackList
 
-from callbacks.rl_callbacks import RewardTermsCallback
+from callbacks.rl_callbacks import CurriculumCallback, RewardTermsCallback
 from wrappers.reward_registry import aplicar_reward_wrapper
+from wrappers.terrain_wrapper import TerrainPerturbationWrapper, asegurar_xml_terreno
 
+def aplicar_wrappers(
+    env: gym.Env,
+    modo: str,
+    frame_stack: int = 4,
+    max_slope_deg: float = 0.0,
+    flat_prob: float = 1.0,
+    min_push_force: float = 0.0,
+    max_push_force: float = 0.0,
+) -> gym.Env:
+    """Encadena terreno/perturbaciones -> recompensa -> memoria temporal (FrameStack)."""
+    env = TerrainPerturbationWrapper(
+        env,
+        max_slope_deg=max_slope_deg,
+        flat_prob=flat_prob,
+        min_push_force=min_push_force,
+        max_push_force=max_push_force,
+    )
+    env = aplicar_reward_wrapper(env, modo=modo)
+    if frame_stack > 1:
+        env = FrameStackObservation(env, stack_size=frame_stack)
+        env = FlattenObservation(env)
+    return env
 
 def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
     """Instancia el algoritmo seleccionado en `cfg.algo` sobre el entorno vectorizado."""
+    activo = cfg.algo_config
+    cls_algo = PPO if cfg.algo == "ppo" else SAC
+
+    if cfg.pretrained:
+        ruta_base = cfg.pretrained[:-4] if cfg.pretrained.endswith(".zip") else cfg.pretrained
+        ruta_zip = f"{ruta_base}.zip"
+        if not os.path.exists(ruta_zip):
+            raise FileNotFoundError(f"No se encontró el modelo preentrenado: {ruta_zip}")
+
+        print(f"Cargando pesos preentrenados desde: {ruta_zip}")
+        model = cls_algo.load(
+            ruta_zip,
+            env=vec_env,
+            tensorboard_log=cfg.paths.logs_dir,
+            device=activo.device,
+        )
+        model.set_random_seed(cfg.seed)
+        if cfg.algo == "sac":
+            # En transferencia, el buffer arranca vacío pero la política ya camina
+            model.learning_starts = min(model.learning_starts, 1_000)
+        return model
+
+    
     if cfg.algo == "ppo":
         return PPO(
             policy=cfg.ppo.policy,
@@ -75,12 +120,19 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     activo = cfg.algo_config
     vec_cls = SubprocVecEnv if activo.use_subproc else DummyVecEnv
 
+    ruta_xml = asegurar_xml_terreno()
+    env_kwargs = {
+        "xml_file": ruta_xml,
+        "healthy_z_range": (-50.0, 50.0),
+    }
+
     env_slug = cfg.env.env_id.lower().split("-")[0]  # "walker2d" o "humanoid"
-    etiqueta = f"{cfg.modo_recompensa}_s{cfg.seed}"
+    sufijo_xfer = "_xfer" if cfg.pretrained else ""
+    etiqueta = f"{cfg.task}{sufijo_xfer}_{cfg.modo_recompensa}_s{cfg.seed}"
     prefijo = f"{cfg.algo}_{env_slug}_{etiqueta}"
 
     print(
-        f"=== [{cfg.algo.upper()}] {prefijo} | Entorno: {cfg.env.env_id} | "
+        f"=== [{cfg.algo.upper()}] {prefijo} | Tarea: {cfg.task} | Entorno: {cfg.env.env_id} | "
         f"Pasos: {cfg.total_timesteps:,} | Envs: {cfg.env.n_envs} ({vec_cls.__name__}) ==="
     )
 
@@ -95,28 +147,46 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
         n_envs=cfg.env.n_envs,
         seed=cfg.seed,
         vec_env_cls=vec_cls,
-        wrapper_class=aplicar_reward_wrapper,
-        wrapper_kwargs={"modo": cfg.modo_recompensa},
+        env_kwargs=env_kwargs,
+        wrapper_class=aplicar_wrappers,
+        wrapper_kwargs={
+            "modo": cfg.modo_recompensa,
+            "frame_stack": cfg.env.frame_stack,
+        },
     )
 
     # VecNormalize envuelve los entornos para estandarizar los números:
-    # - norm_obs=True: escala las 17 observaciones con media 0 y varianza 1.
+    # - norm_obs=True: escala las observaciones apiladas (68 dims) con media 0 y varianza 1.
     # - norm_reward=True: escala las recompensas para estabilizar los gradientes.
     # - clip_obs=10.0: recorta valores extremos atípicos para evitar picos numéricos.
-    vec_env = VecNormalize(
-        vec_env,
-        norm_obs=cfg.env.norm_obs,
-        norm_reward=cfg.env.norm_reward,
-        clip_obs=cfg.env.clip_obs,
-    )
+    if cfg.pretrained:
+        ruta_base = cfg.pretrained[:-4] if cfg.pretrained.endswith(".zip") else cfg.pretrained
+        ruta_vn_prev = f"{ruta_base}_vecnorm.pkl"
+        if not os.path.exists(ruta_vn_prev):
+            raise FileNotFoundError(f"No se encontró VecNormalize preentrenado: {ruta_vn_prev}")
+        vec_env = VecNormalize.load(ruta_vn_prev, vec_env)
+        vec_env.training = True
+        vec_env.norm_reward = cfg.env.norm_reward
+    else:
+        vec_env = VecNormalize(
+            vec_env,
+            norm_obs=cfg.env.norm_obs,
+            norm_reward=cfg.env.norm_reward,
+            clip_obs=cfg.env.clip_obs,
+        )
 
     # ===> Construcción y entrenamiento del modelo
+    curriculum_cb = CurriculumCallback(cfg.curriculum, task=cfg.task)
+    callbacks = CallbackList([RewardTermsCallback(), curriculum_cb])
+
     model = crear_modelo(cfg, vec_env)
     model.learn(
         total_timesteps=cfg.total_timesteps,
         tb_log_name=f"{cfg.algo}_{etiqueta}",
-        callback=RewardTermsCallback(),
+        callback=callbacks,
     )
+
+    print(f"Historial de desbloqueo de niveles ({cfg.task}): {curriculum_cb.unlock_steps}")
 
     ruta_modelo = os.path.join(cfg.paths.models_dir, prefijo)
     ruta_vecnorm = os.path.join(cfg.paths.models_dir, f"{prefijo}_vecnorm.pkl")
@@ -130,9 +200,20 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     # - render_mode="rgb_array": obligatorio para grabar video. En lugar de abrir una
     #   ventana en pantalla ("human"), entrega cada fotograma como una matriz de píxeles.
     render_mode = "rgb_array" if cfg.record_video else None
-    eval_kwargs = {"width": 1280, "height": 720, "camera_name": "track"} if cfg.record_video else {}
+    eval_kwargs = {
+        **env_kwargs,
+        **({"width": 1280, "height": 720, "camera_name": "track"} if cfg.record_video else {}),
+    }
     eval_env = gym.make(cfg.env.env_id, render_mode=render_mode, **eval_kwargs)
-    eval_env = aplicar_reward_wrapper(eval_env, modo=cfg.modo_recompensa)
+    eval_env = aplicar_wrappers(
+        eval_env,
+        modo=cfg.modo_recompensa,
+        frame_stack=cfg.env.frame_stack,
+        max_slope_deg=8.0 if cfg.task == "ramps" else 0.0,
+        flat_prob=0.25 if cfg.task == "ramps" else 1.0,
+        min_push_force=25.0 if cfg.task == "forces" else 0.0,
+        max_push_force=50.0 if cfg.task == "forces" else 0.0,
+    )
     if cfg.record_video:
         prefijo_video = obtener_prefijo_video(cfg.paths.videos_dir, prefijo)
         eval_env = RecordVideo(
