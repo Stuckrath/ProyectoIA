@@ -39,7 +39,7 @@ class PPOConfig:
     policy: str = "MlpPolicy" # Multi-Layer Perceptron, para observaciones en formato de vector numérico 
     learning_rate: float = 3e-4 # Velocidad a la que se actualizan los pesos de la red (HP)
     n_steps: int = 2048 # Número de pasos por entorno antes de pausar para entrenar la red
-    batch_size: int = 64 #Cantidad de pasos que se usa por "lote" para cada paso del gradient descent
+    batch_size: int = 256 #Cantidad de pasos que se usa por "lote" para cada paso del gradient descent
     n_epochs: int = 10 # Cuantes veces se reutiliza el lote de pasos antes de descartarlo
     gamma: float = 0.99 #Cuanto se valora recompensas futuras frente a las inmediatas
     gae_lambda: float = 0.95  # Parámetro de Generalized Advantage Estimation. suaviza la estimación de qué tan buena fue una acción frente al promedio esperado.
