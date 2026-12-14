@@ -32,7 +32,7 @@ class CurriculumConfig:
     flat_probs: tuple[float, ...] = (1.0, 0.30, 0.25, 0.20)
     # Escalera de perturbaciones externas en Newtons (Niveles 0, 1, 2, 3)
     push_min_levels: tuple[float, ...] = (0.0, 15.0, 30.0, 45.0)
-    push_max_levels: tuple[float, ...] = (0.0, 30.0, 45.0, 65.0)
+    push_max_levels: tuple[float, ...] = (0.0, 30.0, 45.0, 60.0)
 
 @dataclass
 class PPOConfig:
@@ -49,6 +49,7 @@ class PPOConfig:
     num_threads: int = 1
     default_timesteps: int = 2_100_000
     device: str = "cpu"
+    net_arch: list[int] | None = None
 
 
 @dataclass
@@ -68,6 +69,7 @@ class SACConfig:
     num_threads: int = 4
     default_timesteps: int = 600_000
     device: str = "auto"
+    net_arch: list[int] | None = None
 
 
 @dataclass
@@ -165,6 +167,15 @@ class ExperimentConfig:
         cfg.seed = args.seed
         cfg.env.env_id = args.env
         cfg.record_video = not args.no_video
+
+        es_humanoid = "humanoid" in cfg.env.env_id.lower()
+        if es_humanoid:
+            cfg.ppo.default_timesteps = 5_000_000
+            cfg.sac.default_timesteps = 1_000_000
+            if cfg.ppo.net_arch is None:
+                cfg.ppo.net_arch = [256, 256]
+            if cfg.sac.net_arch is None:
+                cfg.sac.net_arch = [256, 256]
 
         activo = cfg.algo_config
         cfg.env.n_envs = args.n_envs if args.n_envs is not None else activo.n_envs

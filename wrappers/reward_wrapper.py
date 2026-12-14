@@ -4,7 +4,7 @@
 # bípedos en Gymnasium + MuJoCo (diseñado en Walker2d-v5, escalable a Humanoid-v5).
 # ==============================================================================
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gymnasium as gym
 import numpy as np
 
@@ -38,6 +38,9 @@ class RewardConfig:
     min_swing_steps: int = 15
     min_foot_lead: float = -0.05
 
+    # --- Estabilidad lateral 3D (0.0 en Walker2d; se activa automáticamente en Humanoid) ---
+    w_lateral: float = 0.0
+
 class BipedRewardWrapper(gym.Wrapper):
     """
     Wrapper personalizado que intercepta cada paso (step) del entorno MuJoCo,
@@ -54,15 +57,37 @@ class BipedRewardWrapper(gym.Wrapper):
         self.cfg = config if config is not None else RewardConfig()
         # Guarda la acción del paso anterior (t - 1) para calcular suavidad
         self.prev_action: np.ndarray | None = None
+        env_id = env.unwrapped.spec.id if env.unwrapped.spec is not None else ""
+        self.es_humanoid = "humanoid" in env_id.lower() or self.unwrapped.model.nq > 15
+
+        if self.es_humanoid:
+            self.cfg = replace(
+                self.cfg,
+                z_ref=1.35 if self.cfg.z_ref == 1.25 else self.cfg.z_ref,
+                w_lateral=0.5 if self.cfg.w_lateral == 0.0 else self.cfg.w_lateral,
+            )
+
         self.id_torso = self.unwrapped.model.body("torso").id
-        self.id_pie_der = self.unwrapped.model.geom(self.cfg.foot_right_geom).id
-        self.id_pie_izq = self.unwrapped.model.geom(self.cfg.foot_left_geom).id
+        self.id_pie_der = self._resolver_geom(
+            (self.cfg.foot_right_geom, "foot_right", "right_foot")
+        )
+        self.id_pie_izq = self._resolver_geom(
+            (self.cfg.foot_left_geom, "foot_left", "left_foot")
+        )
 
         self.air_steps_der = 0
         self.air_steps_izq = 0
         self.prev_contacto_der = False
         self.prev_contacto_izq = False
         self.ultimo_pie_apoyo: str | None = None
+
+    def _resolver_geom(self, candidatos: tuple[str, ...]) -> int:
+        for nombre in candidatos:
+            try:
+                return self.unwrapped.model.geom(nombre).id
+            except KeyError:
+                continue
+        raise ValueError(f"No se encontró ninguno de los geoms de pie: {candidatos}")
 
     def reset(self, **kwargs):
         """
@@ -86,14 +111,17 @@ class BipedRewardWrapper(gym.Wrapper):
         obs, _original_reward, terminated, truncated, info = self.env.step(action)
 
         # 2. Leer magnitudes físicas directamente desde MuJoCo y el diccionario info
-        vx = float(info.get("x_velocity", self.unwrapped.data.qvel[0]))
+        data = self.unwrapped.data
+        vx = float(info.get("x_velocity", data.qvel[0]))
+        vy = float(data.qvel[1]) if self.es_humanoid else 0.0
 
-        # En Walker2d-v5, qpos almacena las posiciones generalizadas:
-        # - qpos[0]: posición horizontal X del torso
-        # - qpos[1]: altura vertical Z del torso (erguido ≈ 1.25 m)
-        # - qpos[2]: ángulo de inclinación del torso en radianes (0.0 = totalmente vertical)
-        torso_z = float(self.unwrapped.data.qpos[1])
-        torso_angle = float(self.unwrapped.data.qpos[2])
+        # Altura del torso en coordenadas mundiales (idéntico a qpos[1] en 2D y a qpos[2] en 3D)
+        torso_z = float(data.xpos[self.id_torso][2])
+
+        # Inclinación respecto a la vertical mediante la matriz de rotación del torso
+        # En 2D equivale exactamente a |qpos[2]|; en 3D combina pitch y roll
+        rot_mat = data.xmat[self.id_torso].reshape(3, 3)
+        torso_angle = float(np.arccos(np.clip(rot_mat[2, 2], -1.0, 1.0)))
 
         # Altura relativa al suelo (0.0 en plano; interpolada cuando uses DynamicTerrainWrapper)
         ground_z = float(info.get("ground_z", 0.0))
@@ -111,6 +139,7 @@ class BipedRewardWrapper(gym.Wrapper):
         # c) Penalizaciones posturales (cuadráticas para castigar desviaciones grandes)
         p_angle = self.cfg.w_theta * (torso_angle ** 2)
         p_height = self.cfg.w_z * ((torso_z_rel - self.cfg.z_ref) ** 2)
+        p_lateral = self.cfg.w_lateral * abs(vy)
 
         # d) Costo energético: suma de los cuadrados de los torques aplicados
         p_ctrl = self.cfg.w_ctrl * float(np.sum(np.square(action)))
@@ -173,7 +202,7 @@ class BipedRewardWrapper(gym.Wrapper):
         self.prev_contacto_izq = contacto_izq
 
         # 4. Recompensa total final
-        custom_reward = r_vel + r_alive + r_alt_step - p_angle - p_height - p_ctrl - p_smooth - p_double_air - p_air_limit
+        custom_reward = r_vel + r_alive + r_alt_step - p_angle - p_height - p_ctrl - p_smooth - p_double_air - p_air_limit - p_lateral
 
         # 5. Guardar el desglose en `info` para diagnóstico y análisis posterior
         info["reward_terms"] = {
@@ -186,6 +215,7 @@ class BipedRewardWrapper(gym.Wrapper):
             "p_smooth": -p_smooth,
             "p_double_air": -p_double_air,
             "p_air_limit": -p_air_limit,
+            "p_lateral": -p_lateral,
             "vx_raw": vx,
         }
 

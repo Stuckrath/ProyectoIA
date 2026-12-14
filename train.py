@@ -54,6 +54,7 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             raise FileNotFoundError(f"No se encontró el modelo preentrenado: {ruta_zip}")
 
         print(f"Cargando pesos preentrenados desde: {ruta_zip}")
+        # Stable-Baselines3 restaura automáticamente la arquitectura (net_arch) guardada en el .zip
         model = cls_algo.load(
             ruta_zip,
             env=vec_env,
@@ -66,7 +67,8 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             model.learning_starts = min(model.learning_starts, 1_000)
         return model
 
-    
+    policy_kwargs = {"net_arch": activo.net_arch} if activo.net_arch is not None else None
+
     if cfg.algo == "ppo":
         return PPO(
             policy=cfg.ppo.policy,
@@ -78,6 +80,7 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             gamma=cfg.ppo.gamma,
             gae_lambda=cfg.ppo.gae_lambda,
             clip_range=cfg.ppo.clip_range,
+            policy_kwargs=policy_kwargs,
             device=cfg.ppo.device,
             verbose=1,
             tensorboard_log=cfg.paths.logs_dir,
@@ -97,6 +100,7 @@ def crear_modelo(cfg: ExperimentConfig, vec_env) -> BaseAlgorithm:
             train_freq=cfg.sac.train_freq,
             gradient_steps=cfg.sac.gradient_steps,
             ent_coef=cfg.sac.ent_coef,
+            policy_kwargs=policy_kwargs,
             device=cfg.sac.device,
             verbose=1,
             tensorboard_log=cfg.paths.logs_dir,
@@ -120,7 +124,7 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
     activo = cfg.algo_config
     vec_cls = SubprocVecEnv if activo.use_subproc else DummyVecEnv
 
-    ruta_xml = asegurar_xml_terreno()
+    ruta_xml = asegurar_xml_terreno(cfg.env.env_id)
     env_kwargs = {
         "xml_file": ruta_xml,
         "healthy_z_range": (-50.0, 50.0),

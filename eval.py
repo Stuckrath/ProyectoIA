@@ -48,7 +48,7 @@ def evaluar_modelo(args: argparse.Namespace) -> None:
     if not os.path.exists(ruta_vecnorm):
         raise FileNotFoundError(f"No se encontró VecNormalize: {ruta_vecnorm}")
 
-    ruta_xml = asegurar_xml_terreno()
+    ruta_xml = asegurar_xml_terreno(args.env)
     render_mode = "rgb_array" if not args.no_video else None
     cam_kwargs = {"width": 1280, "height": 720, "camera_name": "track"} if not args.no_video else {}
 

@@ -10,7 +10,8 @@ DEFAULT_TERRAIN_XML = os.path.join("assets", "walker2d_terrain.xml")
 
 
 def asegurar_xml_terreno(
-    ruta_salida: str = DEFAULT_TERRAIN_XML,
+    env_id: str = "Walker2d-v5",
+    ruta_salida: str | None = None,
     num_rampas: int = 24,
     largo_inicio: float = 4.0,
     largo_rampa: float = 3.5,
@@ -18,15 +19,21 @@ def asegurar_xml_terreno(
     grosor_losa: float = 0.5,
 ) -> str:
     """
-    Genera `assets/walker2d_terrain.xml` a partir del XML nativo de Walker2d-v5,
+    Genera `assets/<env>_terrain.xml` a partir del XML nativo de Gymnasium,
     reemplazando el plano infinito por una secuencia de tramos rectos con colisión activa.
     """
+    es_humanoid = "humanoid" in env_id.lower()
+    xml_nombre = "humanoid.xml" if es_humanoid else "walker2d.xml"
+    if ruta_salida is None:
+        slug = "humanoid" if es_humanoid else "walker2d"
+        ruta_salida = os.path.join("assets", f"{slug}_terrain.xml")
+
     if os.path.exists(ruta_salida):
         return os.path.abspath(ruta_salida)
 
     os.makedirs(os.path.dirname(ruta_salida), exist_ok=True)
     xml_base = os.path.join(
-        os.path.dirname(gym.__file__), "envs", "mujoco", "assets", "walker2d.xml"
+        os.path.dirname(gym.__file__), "envs", "mujoco", "assets", xml_nombre
     )
 
     tree = ET.parse(xml_base)
@@ -101,16 +108,21 @@ class TerrainPerturbationWrapper(gym.Wrapper):
         max_push_force: float = 0.0,
         push_duration_steps: int = 12,
         push_interval_range: tuple[int, int] = (180, 320),
-        healthy_z_rel_range: tuple[float, float] = (0.8, 2.0),
+        healthy_z_rel_range: tuple[float, float] | None = None,
     ):
         super().__init__(env)
+        env_id = env.spec.id if env.spec is not None else ""
+        es_humanoid = "humanoid" in env_id.lower()
+
+        if healthy_z_rel_range is None:
+            healthy_z_rel_range = (1.0, 2.0) if es_humanoid else (0.8, 2.0)
+        self.healthy_z_min, self.healthy_z_max = healthy_z_rel_range
         self.max_slope_deg = float(max_slope_deg)
         self.flat_prob = float(flat_prob)
         self.min_push_force = float(min_push_force)
         self.max_push_force = float(max_push_force)
         self.push_duration_steps = int(push_duration_steps)
         self.push_interval_min, self.push_interval_max = push_interval_range
-        self.healthy_z_min, self.healthy_z_max = healthy_z_rel_range
 
         model = self.unwrapped.model
         self.torso_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso")
@@ -280,7 +292,7 @@ class TerrainPerturbationWrapper(gym.Wrapper):
             self.np_random.integers(self.push_interval_min, self.push_interval_max + 1)
         )
 
-        torso_x = float(self.unwrapped.data.qpos[0])
+        torso_x = float(self.unwrapped.data.xpos[self.torso_id][0])
         ground_z, slope_deg = self._consultar_suelo(torso_x)
         info["ground_z"] = ground_z
         info["slope_deg"] = slope_deg
@@ -291,8 +303,9 @@ class TerrainPerturbationWrapper(gym.Wrapper):
         self._actualizar_perturbacion()
         obs, reward, terminated, truncated, info = self.env.step(action)
 
-        torso_x = float(self.unwrapped.data.qpos[0])
-        torso_z = float(self.unwrapped.data.qpos[1])
+        torso_pos = self.unwrapped.data.xpos[self.torso_id]
+        torso_x = float(torso_pos[0])
+        torso_z = float(torso_pos[2])
         ground_z, slope_deg = self._consultar_suelo(torso_x)
         torso_z_rel = torso_z - ground_z
 
