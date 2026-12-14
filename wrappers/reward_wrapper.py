@@ -64,7 +64,9 @@ class BipedRewardWrapper(gym.Wrapper):
             self.cfg = replace(
                 self.cfg,
                 z_ref=1.35 if self.cfg.z_ref == 1.25 else self.cfg.z_ref,
-                w_lateral=0.5 if self.cfg.w_lateral == 0.0 else self.cfg.w_lateral,
+                w_vel=3.5 if self.cfg.w_vel == 2.0 else self.cfg.w_vel,
+                w_theta=1.5 if self.cfg.w_theta == 3.0 else self.cfg.w_theta,
+                w_lateral=0.25 if self.cfg.w_lateral == 0.0 else self.cfg.w_lateral,
             )
 
         self.id_torso = self.unwrapped.model.body("torso").id
@@ -134,7 +136,13 @@ class BipedRewardWrapper(gym.Wrapper):
         r_vel = self.cfg.w_vel * vx_efectiva
 
         # b) Bono de supervivencia (0.0 si el agente cayó en este paso)
-        r_alive = self.cfg.w_alive if not terminated else 0.0
+        if terminated:
+            r_alive = 0.0
+        elif self.es_humanoid:
+            factor_avance = float(np.clip(vx / 0.5, 0.0, 1.0))
+            r_alive = self.cfg.w_alive * factor_avance
+        else:
+            r_alive = self.cfg.w_alive
 
         # c) Penalizaciones posturales (cuadráticas para castigar desviaciones grandes)
         p_angle = self.cfg.w_theta * (torso_angle ** 2)
@@ -185,13 +193,15 @@ class BipedRewardWrapper(gym.Wrapper):
         nuevo_der = contacto_der and not self.prev_contacto_der
         nuevo_izq = contacto_izq and not self.prev_contacto_izq
 
+        avance_minimo_ok = (vx > 0.15) if self.es_humanoid else True
+
         if nuevo_der and not nuevo_izq:
-            valido = swing_valido_der and paso_adelante_der
+            valido = swing_valido_der and paso_adelante_der and avance_minimo_ok
             r_alt_step = self.cfg.w_alt_step if (valido and self.ultimo_pie_apoyo == "izq") else 0.0
             if valido:
                 self.ultimo_pie_apoyo = "der"
         elif nuevo_izq and not nuevo_der:
-            valido = swing_valido_izq and paso_adelante_izq
+            valido = swing_valido_izq and paso_adelante_izq and avance_minimo_ok
             r_alt_step = self.cfg.w_alt_step if (valido and self.ultimo_pie_apoyo == "der") else 0.0
             if valido:
                 self.ultimo_pie_apoyo = "izq"

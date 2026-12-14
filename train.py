@@ -159,10 +159,12 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
         },
     )
 
-    # VecNormalize envuelve los entornos para estandarizar los números:
+    # VecNormalize envuelve los entornos para estandarizar los números: (Se utiliza solo en PPO para no alterar la escala de recompensas almacenadas)
     # - norm_obs=True: escala las observaciones apiladas (68 dims) con media 0 y varianza 1.
     # - norm_reward=True: escala las recompensas para estabilizar los gradientes.
     # - clip_obs=10.0: recorta valores extremos atípicos para evitar picos numéricos.
+    usar_norm_reward = cfg.env.norm_reward and (cfg.algo == "ppo")
+
     if cfg.pretrained:
         ruta_base = cfg.pretrained[:-4] if cfg.pretrained.endswith(".zip") else cfg.pretrained
         ruta_vn_prev = f"{ruta_base}_vecnorm.pkl"
@@ -170,12 +172,12 @@ def entrenar_y_grabar(cfg: ExperimentConfig) -> None:
             raise FileNotFoundError(f"No se encontró VecNormalize preentrenado: {ruta_vn_prev}")
         vec_env = VecNormalize.load(ruta_vn_prev, vec_env)
         vec_env.training = True
-        vec_env.norm_reward = cfg.env.norm_reward
+        vec_env.norm_reward = usar_norm_reward
     else:
         vec_env = VecNormalize(
             vec_env,
             norm_obs=cfg.env.norm_obs,
-            norm_reward=cfg.env.norm_reward,
+            norm_reward=usar_norm_reward,
             clip_obs=cfg.env.clip_obs,
         )
 

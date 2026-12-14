@@ -6,6 +6,7 @@ __pycache__/
 *$py.class
 # Carpeta con todos los resultados de ejecución
 outputs/
+assets/*_terrain.xml
 # Respaldo just in case
 *.zip
 *.pkl
