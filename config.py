@@ -172,6 +172,12 @@ class ExperimentConfig:
         if es_humanoid:
             cfg.ppo.default_timesteps = 5_000_000
             cfg.sac.default_timesteps = 1_000_000
+            cfg.curriculum.push_min_levels = tuple(
+                f * 2.0 for f in cfg.curriculum.push_min_levels
+            )
+            cfg.curriculum.push_max_levels = tuple(
+                f * 2.0 for f in cfg.curriculum.push_max_levels
+            )
             if cfg.ppo.net_arch is None:
                 cfg.ppo.net_arch = [256, 256]
             if cfg.sac.net_arch is None:
